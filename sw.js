@@ -1,10 +1,9 @@
-const CACHE_NAME = "training-log-v3.2-partners";
+const CACHE_NAME = "training-log-v3.3-google";
 
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
-  "./cloud-config.js",
   "./icon-192.png",
   "./apple-touch-icon.png"
 ];
