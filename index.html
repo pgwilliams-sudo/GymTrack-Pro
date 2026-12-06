@@ -2630,7 +2630,13 @@ const partners = (function partnersModule(){
     });
     if(available()&&!loaded&&!busy&&!notice){busy=true;refresh().catch(e=>notice=e.message).finally(()=>{busy=false;if(currentView==="partners")render(c)})}
   }
-  return {render,snapshot};
+  async function connect(){
+    if(!available()||loaded||busy)return;
+    busy=true;
+    try{await refresh()}catch(e){notice=e.message}
+    finally{busy=false;updateButton();if(currentView==="partners")render(document.getElementById("sessions"))}
+  }
+  return {render,snapshot,connect};
 })();
 
 /* ================= INIT ================= */
@@ -2642,6 +2648,10 @@ if (typeof google === "undefined" && "serviceWorker" in navigator) {
 }
 
 render();
+if (typeof google !== "undefined" && google.script?.run) {
+  document.querySelector(".logo-tile").innerHTML = "<strong style=\"font-size:18px;color:var(--primary);text-align:center\">GymTrack<br>Pro</strong>";
+  partners.connect();
+}
 </script>
 </body>
 </html>
