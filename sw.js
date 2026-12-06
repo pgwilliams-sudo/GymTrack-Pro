@@ -1,4 +1,4 @@
-const CACHE_NAME = "training-log-v3";
+const CACHE_NAME = "training-log-v3.1-fitness";
 
 const ASSETS = [
   "./",
