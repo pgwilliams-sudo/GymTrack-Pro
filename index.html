@@ -6,6 +6,7 @@
 <title>GymTrack Pro</title>
 
 <link rel="manifest" href="manifest.json">
+<script src="cloud-config.js"></script>
 <meta name="theme-color" content="#3b82f6">
 
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -687,6 +688,7 @@ button[style*="ef4444"] {
     <button onclick="setView('progress')">Progress</button>
     <button id="fitBodyBtn" onclick="setView('body')">Body metrics</button>
     <button id="fitHyroxBtn" onclick="setView('conditioning')">HYROX</button>
+    <button id="partnersBtn" onclick="setView('partners')">Partners</button>
 
     <div id="historyBlock" class="history-controls">
       <button onclick="setView('history')" id="historyBtn">History</button>
@@ -758,7 +760,7 @@ button[style*="ef4444"] {
   });
 </script>
 <script>
-  const APP_VERSION = "3.1.0";
+  const APP_VERSION = "3.2.0";
 
     let viewing = "current"; // or index of history
 
@@ -2080,11 +2082,13 @@ if (weightBtn && volumeBtn) {
     fitness.renderBody(c);
   } else if (currentView === "conditioning") {
     fitness.renderConditioning(c);
+  } else if (currentView === "partners") {
+    partners.render(c);
   }
-  const fitnessView = currentView === "body" || currentView === "conditioning";
+  const fitnessView = ["body","conditioning","partners"].includes(currentView);
   document.getElementById("globalTimerBox").style.display = fitnessView ? "none" : "";
   document.querySelector(".add-session-btn").style.visibility = fitnessView ? "hidden" : "";
-  for (const [id,view] of [["fitBodyBtn","body"],["fitHyroxBtn","conditioning"]]) {
+  for (const [id,view] of [["fitBodyBtn","body"],["fitHyroxBtn","conditioning"],["partnersBtn","partners"]]) {
     const button=document.getElementById(id);
     button.className=currentView===view?"graph-btn-active":"graph-btn-inactive";
     button.setAttribute("aria-pressed",String(currentView===view));
@@ -2513,6 +2517,89 @@ const fitness = (function fitnessModule(){
     filter.onchange=showHistory;showHistory();
   }
   return {renderBody,renderConditioning};
+})();
+
+/* ================= PARTNER SHARING ================= */
+const partners = (function partnersModule(){
+  let session=null,member=null,busy=false,notice="",results=[];
+  const array=x=>Array.isArray(x)?x:[];
+  const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const value=x=>x==null||x===""?null:Number.isFinite(Number(x))?Number(x):null;
+  const pick=(x,keys)=>Object.fromEntries(keys.map(k=>[k,value(x[k])]));
+  const date=x=>String(x??"").slice(0,10);
+  const text=(x,n=100)=>String(x??"").slice(0,n);
+  const sort=a=>a.sort((a,b)=>b.date.localeCompare(a.date));
+  function snapshot(data,body){
+    const strength=[];
+    const cycles=[...array(data.history),{weeks:data.weeks}];
+    for(const cycle of cycles){
+      let weeks=cycle.weeks;
+      if(typeof weeks==="string"){try{weeks=JSON.parse(weeks)}catch{continue}}
+      for(const week of Object.values(weeks||{}))for(const x of array(week)){
+        if(!x.completed)continue;
+        strength.push({date:date(x.date),lift:text(x.lift),type:text(x.type),sets:array(x.sets).map(y=>pick(y,["weight","reps"]))});
+      }
+    }
+    const conditioning=array(data.fitness?.conditioning).map(x=>({date:date(x.date),type:text(x.type),name:text(x.name),...pick(x,["minutes","rpe"]),stations:array(x.stations).map(y=>({station:text(y.station),...pick(y,["distance","seconds","load","reps","misses"])}))}));
+    return {version:1,strength:sort(strength),conditioning:sort(conditioning),body:body?sort(array(data.fitness?.body).map(x=>({date:date(x.date),...pick(x,["weight","fat"])}))):[]};
+  }
+  function config(){
+    const c=window.GYMTRACK_CLOUD||{};
+    if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(c.url||"")||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey||""))return null;
+    return {url:c.url.replace(/\/$/,""),key:c.publishableKey};
+  }
+  async function request(path,{method="GET",data,token,prefer}={}){
+    const c=config();if(!c)throw Error("Cloud setup is not complete.");
+    const headers={apikey:c.key,"Content-Type":"application/json"};
+    if(token)headers.Authorization="Bearer "+token;
+    if(prefer)headers.Prefer=prefer;
+    const r=await fetch(c.url+path,{method,headers,body:data===undefined?undefined:JSON.stringify(data),cache:"no-store",credentials:"omit"});
+    if(!r.ok){if(r.status===401)throw Error("Sign-in expired or credentials incorrect. Please sign in again.");if(r.status===403)throw Error("Access denied. Check your approved membership.");throw Error("Cloud request failed ("+r.status+"). Try again or check setup.");}
+    const t=await r.text();return t?JSON.parse(t):null;
+  }
+  function remember(s){session=s?{access_token:s.access_token,refresh_token:s.refresh_token,expires_at:s.expires_at||Math.floor(Date.now()/1000)+(s.expires_in||3600),user:s.user}:null;}
+  async function token(){
+    if(!session)throw Error("Sign in first.");
+    if(session.expires_at<Date.now()/1000+60){
+      try{const s=await request("/auth/v1/token?grant_type=refresh_token",{method:"POST",data:{refresh_token:session.refresh_token}});remember(s)}catch(e){session=null;member=null;results=[];throw e}
+    }
+    return session.access_token;
+  }
+  async function refresh(){
+    const t=await token();
+    const rows=await request("/rest/v1/gymtrack_members?select=user_id,display_name",{token:t});
+    member=array(rows).find(x=>x.user_id===session.user?.id)||null;
+    if(!member){results=[];throw Error("Your account is not on the approved partner list.")}
+    results=array(await request("/rest/v1/gymtrack_shared?select=user_id,display_name,payload,updated_at&order=display_name.asc",{token:t}));
+  }
+  function dayCutoff(){const d=new Date();d.setDate(d.getDate()-27);return d.toISOString().slice(0,10)}
+  function duration(x){return x==null?"":Math.floor(x/60)+":"+String(x%60).padStart(2,"0")}
+  function card(r){
+    const p=r.payload||{},cut=dayCutoff(),s=array(p.strength),c=array(p.conditioning),b=array(p.body),recent=c.filter(x=>x.date>=cut),wall=recent.flatMap(x=>array(x.stations)).filter(x=>x.station==="Wall balls"&&x.reps!=null&&x.misses!=null),valid=wall.reduce((a,x)=>a+Number(x.reps),0),miss=wall.reduce((a,x)=>a+Number(x.misses),0);
+    return `<section class="card fit-panel"><div class="fit-between"><h2>${esc(r.display_name)}${r.user_id===member?.user_id?" (you)":""}</h2><small>Published ${esc(new Date(r.updated_at).toLocaleString())}</small></div><div class="fit-grid"><div class="fit-stat"><small>Conditioning · 28 days</small><strong>${recent.length} sessions</strong><small>${recent.reduce((a,x)=>a+(Number(x.minutes)||0),0)} min</small></div><div class="fit-stat"><small>Wall balls · 28 days</small><strong>${valid+miss?Math.round(100*valid/(valid+miss))+"%":"—"}</strong><small>${valid} valid / ${miss} missed</small></div><div class="fit-stat"><small>Strength · 28 days</small><strong>${s.filter(x=>x.date>=cut).length} sessions</strong></div><div class="fit-stat"><small>Latest shared weight / body fat</small><strong>${b.length?esc(b[0].weight??"—")+" kg / "+esc(b[0].fat??"—")+"%":"Private / not recorded"}</strong><small>${esc(b[0]?.date||"")}</small></div></div><details><summary>Conditioning results (${c.length})</summary>${c.map(x=>`<article class="fit-entry"><strong>${esc(x.name||x.type)} · ${esc(x.date)}</strong><p>${esc(x.minutes)} min${x.rpe!=null?" · RPE "+esc(x.rpe):""}</p>${array(x.stations).map(y=>`<div class="fit-split"><strong>${esc(y.station)}</strong><small>${esc([y.distance!=null?y.distance+" m":"",duration(y.seconds),y.load!=null?y.load+" kg":"",y.reps!=null?y.reps+" reps":"",y.misses!=null?y.misses+" no reps":""].filter(Boolean).join(" · "))}</small></div>`).join("")}</article>`).join("")||"<p>No shared sessions.</p>"}</details><details><summary>Strength results (${s.length})</summary>${s.map(x=>`<article class="fit-entry"><strong>${esc(x.date)} · ${esc(x.lift)} · ${esc(x.type)}</strong><p>${esc(array(x.sets).filter(y=>y.weight!=null&&y.reps!=null).map(y=>y.weight+" kg × "+y.reps).join(" | "))}</p></article>`).join("")||"<p>No shared sessions.</p>"}</details>${b.length?`<details><summary>Shared body measurements (${b.length})</summary>${b.map(x=>`<p>${esc(x.date)} · ${esc(x.weight??"—")} kg · ${esc(x.fat??"—")}%</p>`).join("")}</details>`:""}</section>`;
+  }
+  function render(c){
+    c.innerHTML=`<section class="card fit-panel"><h2>Training partners</h2><p>Compare published training results. Your local log stays on this device. Share only what you choose.</p>${notice?`<p role="status">${esc(notice)}</p>`:""}${!config()?'<p>Cloud setup required. Your offline training log is still available.</p>':!session?`<form id="partner-login"><label>Email<input type="email" name="email" autocomplete="username" required></label><label>Password<input type="password" name="password" autocomplete="current-password" required></label><button type="submit">Sign in</button></form>`:`<div class="fit-between"><strong>${esc(member?.display_name||"Signed in")}</strong><button id="partner-logout">Sign out</button></div>${member?`<p>Publish this device's completed strength and HYROX results. Private notes, heart rate and injury details are excluded. Body measurements are optional.</p><label style="display:flex;flex-direction:row;align-items:center"><input style="width:20px;min-height:20px" type="checkbox" id="partner-body"> Also share weight and body fat history</label><p class="fit-muted">Publishing replaces your previous shared snapshot. It does not overwrite either person's local training history. Uncheck body metrics and publish again to remove them from the shared view.</p><div class="fit-actions"><button id="partner-publish">Publish my results</button><button id="partner-refresh">Refresh partner results</button><button class="danger" id="partner-remove">Unpublish my results</button></div>`:'<button id="partner-refresh">Check membership</button>'}`}</section>${session&&member?results.map(card).join("")||'<section class="card fit-panel"><p>No results published yet.</p></section>':""}`;
+    if(busy)c.querySelectorAll("button").forEach(b=>b.disabled=true);
+    function run(fn){return async e=>{e?.preventDefault();if(busy)return;busy=true;notice="";c.querySelectorAll("button").forEach(b=>b.disabled=true);try{await fn(e)}catch(error){notice=error.message||"Cloud connection failed."}finally{busy=false;if(currentView==="partners")render(c)}}}
+    const login=c.querySelector("#partner-login");
+    if(login)login.onsubmit=run(async()=>{const d=new FormData(login);const s=await request("/auth/v1/token?grant_type=password",{method:"POST",data:{email:d.get("email"),password:d.get("password")}});remember(s);login.reset();await refresh();notice="Signed in."});
+    const bind=(id,fn)=>{const b=c.querySelector("#"+id);if(b)b.onclick=run(fn)};
+    bind("partner-logout",async()=>{const t=session?.access_token;session=null;member=null;results=[];notice="Signed out.";if(t)try{await request("/auth/v1/logout",{method:"POST",token:t})}catch{}});
+    bind("partner-refresh",async()=>{await refresh();notice="Results refreshed."});
+    bind("partner-publish",async()=>{
+      if(!member)throw Error("Approved account required.");
+      const owner=localStorage.getItem("gymtrack_partner_owner");
+      if(owner&&owner!==member.user_id)throw Error("This device is linked to a different athlete. Use your own logging device.");
+      const includeBody=c.querySelector("#partner-body").checked;
+      if(!confirm("Publish this device's training results as "+member.display_name+(includeBody?", including weight and body fat history":"") +"? Both approved partners can read them."))return;
+      const payload=snapshot(db,includeBody);
+      await request("/rest/v1/gymtrack_shared?on_conflict=user_id",{method:"POST",token:await token(),prefer:"resolution=merge-duplicates,return=minimal",data:{user_id:member.user_id,display_name:member.display_name,payload}});
+      localStorage.setItem("gymtrack_partner_owner",member.user_id);notice="Results published.";await refresh();
+    });
+    bind("partner-remove",async()=>{if(!member||!confirm("Remove your published results from the partner view? Your device log stays intact."))return;await request("/rest/v1/gymtrack_shared?user_id=eq."+encodeURIComponent(member.user_id),{method:"DELETE",token:await token()});await refresh();notice="Shared results removed."});
+  }
+  return {render,snapshot};
 })();
 
 /* ================= INIT ================= */
