@@ -1,22 +1,41 @@
-# Training Partners setup (GymTrack Pro 3.2)
+# GymTrack Pro 3.3 — Google Sheets and Google sign-in
 
-The existing local log remains usable offline. The Partners tab requires an internet connection and a dedicated Supabase project. This is explicit snapshot sharing, not cloud backup or multi-device editing. Each athlete logs on their own phone, uses their own account, publishes their own results, and refreshes to see their partner's latest publication. Authentication is held in memory; reloading the app requires sign-in again. Body metrics are opt-in each time. Notes, heart rate, and injury fields are never included in the projection; avoid personal details in session names.
+No Supabase account, extra password, public API key or separate OAuth client is required. The shared app runs as an Apps Script HTML-service web app, executing as the signed-in user. The existing GitHub version remains a local log.
 
-## Provision
-1. Create a dedicated Supabase project, preferably in a suitable UK/EU region.
-2. Run supabase/partners.sql in its SQL editor. This creates two tables, grants and RLS policies. The project must not host unrelated users or datasets.
-3. In Authentication > Users create the two accounts using individual emails and passwords. Disable public and anonymous signups. Do not put passwords in GitHub or messages. Each athlete should control their own password; use the dashboard's account recovery mechanisms if necessary.
-4. Copy the two Auth user UUIDs and insert only those two membership rows as illustrated at the end of the SQL file. All allowlisted members can read the shared results; do not add further members without everyone's agreement.
-5. Set the project's HTTPS URL and sb_publishable_ key in cloud-config.js. Never use a secret or service_role key. This config is intentionally public; access is restricted by server-side policies, not by obscuring the URL or key.
-6. Test before merging the draft PR and publishing the existing site.
+## 1. Create the Apps Script project
+- Open https://script.google.com/home/projects/create while signed into the owner Google account.
+- Name it GymTrack Pro.
+- Paste the contents of apps-script/Code.gs into Code.gs.
+- Add an HTML file called Index and paste the complete root index.html into it. Do not use an iframe of the GitHub Pages site.
+- Under Project Settings > Script properties, add ATHLETE_1_EMAIL and ATHLETE_2_EMAIL with the two Google account email addresses. Optionally add ATHLETE_1_NAME and ATHLETE_2_NAME. Do not commit email addresses to the public repo.
 
-## Acceptance tests (not yet executed against a live project)
-- Signed out and unapproved accounts cannot read or write results using the API.
-- Both approved users can view both published snapshots; neither can insert, update or delete a snapshot for the other, including through direct API calls.
-- Each athlete publishes from their own phone; verify completed strength and conditioning results, all station splits, wall ball rate, optional body measurements. Verify private notes, HR and injury scores are absent.
-- Uncheck body metrics and publish again; verify partner can no longer retrieve those metrics from the current database row. Unpublish and verify the row is gone. Previously viewed or saved copies cannot be recalled.
-- Check offline use, old strength history, cycle completion, timer, backups, reload persistence and both phone layouts.
-- The current snapshot replaces the previous one; avoid publishing from multiple devices or restoring an older backup over newer data. Removing local data does not remove cloud publication; unpublish before resetting or handing off a device.
-- The app's local logs are separate by device, not by account on a shared device. The first publication binds the device to that user. Use different devices; do not share a browser profile.
+## 2. Create the database
+- In the editor, select setupGymTrack_ and Run. Approve the requested Google permissions.
+- Open the spreadsheet URL printed in the execution log. The setup function creates separate Athlete 1 and Athlete 2 sheets and records the spreadsheet ID in script properties. Re-running it will not replace existing tabs.
+- Share the spreadsheet directly with athlete 2 as Editor. Keep General access Restricted. Both users require edit permission because the app executes as the accessing user.
+- Important: either spreadsheet editor can directly inspect or edit both shared tabs. App controls restrict changes to the signed-in athlete's tab, but they are not a security boundary against a person with direct spreadsheet edit access. Only share with a trusted training partner. Private notes, heart rate and injury fields remain local, and body metrics are opt-in. Avoid private details in shared session names.
 
-The app does not upload any Apple Health export. The repository contains only source code, no athlete records.
+## 3. Deploy
+- Deploy > New deployment > Web app.
+- Execute as: User accessing the web app. Do not choose Me.
+- Who has access: Anyone with a Google account (or the equivalent signed-in access option). The server separately checks the two approved email addresses on every call; blank/unapproved email is rejected.
+- Share the resulting /exec URL with the other athlete. Each uses their own Google sign-in and may need to grant permissions on first use. If Google's authorization settings block external accounts, resolve the OAuth consent configuration before sharing.
+- The old GitHub URL does not become the shared app automatically. Do not change the production URL until both users have tested the new one.
+
+## 4. Migrate and use
+- Export a JSON backup in the original app before switching. Save it outside the browser.
+- Open the new URL on your own phone and import the backup. The new origin cannot automatically read the old site's storage.
+- In Partners, confirm your Google account and choose whether to include body measurements and enable automatic sync, then tap Sync my results once.
+- After successful initial sync, changes are scheduled for upload when the app is connected and open. Automatic sync is opt-in; a failure pauses auto sync and shows a retry status. Refresh to see your partner's latest saved results. It is not live background sync or a full cloud backup.
+- Keep using one logging device/browser profile per athlete. Do not share devices or import another athlete's backup. A revision check prevents accidental automatic replacement after another device publishes.
+- To remove body measurements, uncheck body sharing and sync again. Remove my shared results clears the shared snapshot and disables sync. Previously viewed or copied data cannot be recalled.
+- The Apps Script-hosted version does not install the original service worker and may require internet to load. Browser local storage (especially on iPhone inside the hosted iframe) must be tested. The original local PWA remains the offline fallback; use JSON backups, not concurrent editing across both URLs.
+
+## Required checks before production
+- Test both Google accounts and a third unauthorized account. Verify server-side rejection even on direct callable functions.
+- Test import/export, local persistence, edits, repeated station splits, completed strength sets, and weight/body fat privacy.
+- Verify that only the signed-in athlete's tab is updated and that automatic sync works after the initial explicit sync and after reload.
+- Verify stale revision errors, failed sync, removing shared results, and re-enabling sync.
+- Check both iPhones and ensure no existing strength data is lost.
+
+The repository contains source code only, no actual athlete records or email addresses. A live Apps Script deployment and end-to-end device testing have not yet been performed.
