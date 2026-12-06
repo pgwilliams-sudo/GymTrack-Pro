@@ -2081,9 +2081,9 @@ if (weightBtn && volumeBtn) {
   } else if (currentView === "conditioning") {
     fitness.renderConditioning(c);
   }
-  if (currentView === "body" || currentView === "conditioning") {
-    document.getElementById("globalTimerBox").style.display = "none";
-  }
+  const fitnessView = currentView === "body" || currentView === "conditioning";
+  document.getElementById("globalTimerBox").style.display = fitnessView ? "none" : "";
+  document.querySelector(".add-session-btn").style.visibility = fitnessView ? "hidden" : "";
   for (const [id,view] of [["fitBodyBtn","body"],["fitHyroxBtn","conditioning"]]) {
     const button=document.getElementById(id);
     button.className=currentView===view?"graph-btn-active":"graph-btn-inactive";
