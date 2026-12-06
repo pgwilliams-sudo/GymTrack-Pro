@@ -1,9 +1,10 @@
-const CACHE_NAME = "training-log-v3.1-fitness";
+const CACHE_NAME = "training-log-v3.2-partners";
 
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
+  "./cloud-config.js",
   "./icon-192.png",
   "./apple-touch-icon.png"
 ];
@@ -29,6 +30,8 @@ self.addEventListener("activate", event => {
 });
 
 self.addEventListener("fetch", event => {
+  // Never cache or intercept authentication or database calls.
+  if (event.request.method !== "GET" || new URL(event.request.url).origin !== self.location.origin) return;
   event.respondWith(
     fetch(event.request).catch(() => caches.match(event.request))
   );
