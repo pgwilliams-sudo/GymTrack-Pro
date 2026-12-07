@@ -6,6 +6,7 @@
 <title>GymTrack Pro</title>
 
 <link rel="manifest" href="manifest.json">
+
 <meta name="theme-color" content="#3b82f6">
 
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -618,6 +619,25 @@ button[style*="ef4444"] {
   gap: 6px;
 }
   
+
+/* Fitness extensions */
+.fit-panel h2,.fit-panel h3{margin:0 0 12px}
+.fit-panel h3:not(:first-child){margin-top:16px}
+.fit-panel p{font-size:.88rem;line-height:1.45;margin:7px 0 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.fit-muted,.fit-panel small{color:var(--subtext);font-size:.78rem}
+.fit-panel label{display:flex;flex-direction:column;gap:5px;font-size:.82rem;font-weight:600;margin:0 0 10px;min-width:0}
+.fit-panel input,.fit-panel select,.fit-panel textarea{width:100%;max-width:none;min-height:44px;font-size:16px;font-weight:400}
+.fit-panel button{min-height:44px;padding:9px 12px}
+.fit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.fit-stat{display:flex;flex-direction:column;gap:6px;padding:12px;background:var(--bg);border:1px solid #e5e7eb;border-radius:10px}
+.fit-stat strong{font-size:1.2rem}
+.fit-between{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+.fit-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.fit-entry{padding:12px 0;border-bottom:1px solid #e5e7eb;overflow-wrap:anywhere}
+.fit-split{display:flex;flex-direction:column;gap:3px;border-left:3px solid var(--primary-soft);padding:5px 8px;margin:5px 0}
+.fit-station{border:1px solid #e5e7eb;background:var(--bg);padding:10px;border-radius:10px;margin-bottom:10px}
+.fit-panel textarea{resize:vertical}
+
 </style>    
 </head>
 
@@ -666,6 +686,9 @@ button[style*="ef4444"] {
   <div class="header-view-row">
     <button onclick="setView('main')">Main</button>
     <button onclick="setView('progress')">Progress</button>
+    <button id="fitBodyBtn" onclick="setView('body')">Body metrics</button>
+    <button id="fitHyroxBtn" onclick="setView('conditioning')">HYROX</button>
+    <button id="partnersBtn" onclick="setView('partners')">Partners</button>
 
     <div id="historyBlock" class="history-controls">
       <button onclick="setView('history')" id="historyBtn">History</button>
@@ -737,7 +760,7 @@ button[style*="ef4444"] {
   });
 </script>
 <script>
-  const APP_VERSION = "3.0.0";
+  const APP_VERSION = "3.3.0";
 
     let viewing = "current"; // or index of history
 
@@ -787,6 +810,7 @@ if (!Array.isArray(db.history)) {
   db.history = [];
 }
 
+let partnerOnSave = ()=>{};
 function saveDB(){
   const clean = JSON.parse(JSON.stringify(db));
 
@@ -798,6 +822,7 @@ function saveDB(){
   });
 
   localStorage.setItem("db", JSON.stringify(clean));
+  partnerOnSave();
 }
 const WEEK_TYPES = ["GVT","Core","Pause","Tempo","Peak","Other"];
 
@@ -2055,6 +2080,20 @@ if (weightBtn && volumeBtn) {
     renderProgress(c);
   } else if (currentView === "history") {
     renderHistory(c);
+  } else if (currentView === "body") {
+    fitness.renderBody(c);
+  } else if (currentView === "conditioning") {
+    fitness.renderConditioning(c);
+  } else if (currentView === "partners") {
+    partners.render(c);
+  }
+  const fitnessView = ["body","conditioning","partners"].includes(currentView);
+  document.getElementById("globalTimerBox").style.display = fitnessView ? "none" : "";
+  document.querySelector(".add-session-btn").style.visibility = fitnessView ? "hidden" : "";
+  for (const [id,view] of [["fitBodyBtn","body"],["fitHyroxBtn","conditioning"],["partnersBtn","partners"]]) {
+    const button=document.getElementById(id);
+    button.className=currentView===view?"graph-btn-active":"graph-btn-inactive";
+    button.setAttribute("aria-pressed",String(currentView===view));
   }
 
     if (headerHidden) {
@@ -2416,15 +2455,203 @@ document.getElementById("importFile").addEventListener("change",e=>{
   r.readAsText(e.target.files[0]);
 });
 
+/* ================= FITNESS TRACKING ================= */
+const fitness = (function fitnessModule(){
+  const stations=["Run","SkiErg","Sled push","Sled pull","Burpee broad jumps","Row","Farmers carry","Sandbag lunges","Wall balls","Calf conditioning","Other"];
+  const types=["Station practice","Compromised running","HYROX circuit","Race simulation","Conditioning","Race"];
+  let editingBody=null,editingSession=null;
+  const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const today=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
+  const cutoff=n=>{const d=new Date();d.setDate(d.getDate()-n);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
+  const id=()=>Date.now().toString(36)+"-"+Math.random().toString(36).slice(2);
+  function store(){if(!db.fitness||typeof db.fitness!=="object"||Array.isArray(db.fitness))db.fitness={};for(const k of ["body","conditioning"])if(!Array.isArray(db.fitness[k]))db.fitness[k]=[];return db.fitness}
+  const sorted=a=>[...a].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  const avg=(a,k)=>{const v=a.map(x=>x[k]).filter(x=>typeof x==="number"&&Number.isFinite(x));return v.length?v.reduce((s,x)=>s+x,0)/v.length:null};
+  const fmt=(v,d=1)=>v==null?"—":Number(v).toFixed(d);
+  const num=(form,k)=>{const v=form.get(k);return v==null||v===""?null:Number(v)};
+  function persist(list,next){const old=store()[list];store()[list]=next;try{saveDB();return true}catch(e){store()[list]=old;alert("Could not save. Please check available storage.");return false}}
+  function field(label,name,value="",type="number",attrs=""){return `<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${attrs}></label>`}
+  function select(label,name,choices,value){return `<label>${label}<select name="${name}">${choices.map(x=>`<option ${x===value?"selected":""}>${esc(x)}</option>`).join("")}</select></label>`}
+  function notes(value){return `<label>Notes<textarea name="notes" rows="3" maxlength="2000">${esc(value)}</textarea></label>`}
+  function spark(data,key,unit){
+    const values=[...data].reverse().filter(x=>typeof x[key]==="number"&&Number.isFinite(x[key])).slice(-16);
+    if(values.length<2)return `<p class="fit-muted">Record at least two measurements to see a trend.</p>`;
+    const low=Math.min(...values.map(x=>x[key])),high=Math.max(...values.map(x=>x[key])),span=high-low||1;
+    const pts=values.map((x,i)=>`${10+i*280/(values.length-1)},${high===low?45:78-66*(x[key]-low)/span}`);
+    return `<svg viewBox="0 0 300 90" role="img" aria-label="${esc(key)} trend" style="width:100%;height:90px"><path d="M10 78H290" stroke="#cbd5e1" fill="none"/><polyline points="${pts.join(" ")}" stroke="#6366f1" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>${pts.map(p=>{const [x,y]=p.split(",");return `<circle cx="${x}" cy="${y}" r="3" fill="#6366f1"/>`}).join("")}</svg><div class="fit-between fit-muted"><span>${esc(values[0].date)} · ${fmt(values[0][key])}${unit}</span><span>${esc(values.at(-1).date)} · ${fmt(values.at(-1)[key])}${unit}</span></div>`;
+  }
+  function trend(now,prev,unit){return now==null||prev==null?"Need more readings":`${now-prev>=0?"+":""}${(now-prev).toFixed(1)} ${unit} vs prior 28 days`}
+  function renderBody(c){
+    const all=sorted(store().body),current=all.filter(x=>x.date>=cutoff(27)&&x.date<=today()),prior=all.filter(x=>x.date>=cutoff(55)&&x.date<cutoff(27)),last=all[0]||{},lastFat=all.find(x=>x.fat!=null),edit=all.find(x=>x.id===editingBody)||{};
+    const w=avg(current,"weight"),f=avg(current,"fat");
+    c.innerHTML=`<section class="card fit-panel"><h2>Body measurements</h2><p class="fit-muted">Weekly check-in · before breakfast and exercise, under consistent conditions.</p><div class="fit-grid"><div class="fit-stat"><small>Latest weight</small><strong>${fmt(last.weight)} kg</strong><small>${esc(last.date||"No readings")}</small></div><div class="fit-stat"><small>Latest body fat</small><strong>${fmt(lastFat?.fat)}%</strong><small>${esc(lastFat?.date||"No readings")}</small></div><div class="fit-stat"><small>28-day average weight</small><strong>${fmt(w)} kg</strong><small>${trend(w,avg(prior,"weight"),"kg")}</small></div><div class="fit-stat"><small>28-day average body fat</small><strong>${fmt(f)}%</strong><small>${trend(f,avg(prior,"fat"),"pp")}</small></div></div></section><section class="card fit-panel"><h3>${edit.id?"Edit":"Record"} measurement</h3><form id="fit-body-form"><div class="fit-grid">${field("Date","date",edit.date||today(),"date",`required max="${today()}"`)}${field("Weight (kg)","weight",edit.weight??"","number",'required min="20" max="350" step="0.1"')}${field("Body fat (%) · optional","fat",edit.fat??"","number",'min="1" max="75" step="0.1"')}</div>${notes(edit.notes)}<div class="fit-actions"><button type="submit">Save measurement</button>${edit.id?'<button type="button" data-cancel>Cancel</button>':""}</div></form></section><section class="card fit-panel"><h3>Weight trend</h3>${spark(all,"weight"," kg")}<h3>Body fat trend</h3>${spark(all,"fat","%")}</section><section class="card fit-panel"><h3>Measurement history</h3><p class="fit-muted">${all.length} readings · body fat estimates vary with hydration.</p><div id="fit-body-list">${all.map(x=>`<article class="fit-entry"><div class="fit-between"><strong>${esc(x.date)}</strong><strong>${fmt(x.weight)} kg · ${x.fat==null?"—":fmt(x.fat)+"%"}</strong></div>${x.fat!=null?`<small>Estimated lean mass ${fmt(x.weight*(1-x.fat/100))} kg</small>`:""}${x.notes?`<p>${esc(x.notes)}</p>`:""}<div class="fit-actions"><button type="button" data-edit="${esc(x.id)}">Edit</button><button type="button" class="danger" data-delete="${esc(x.id)}">Delete</button></div></article>`).join("")||'<p>No measurements recorded yet.</p>'}</div></section>`;
+    const form=c.querySelector("#fit-body-form");
+    form.onsubmit=e=>{e.preventDefault();const data=new FormData(form),weight=num(data,"weight"),fat=num(data,"fat"),date=data.get("date");if(!Number.isFinite(weight)||weight<20||weight>350||fat!==null&&(!Number.isFinite(fat)||fat<1||fat>75))return;
+      const existing=all.find(x=>x.date===date&&x.id!==edit.id);if(existing&&!confirm("Replace the existing measurement on this date?"))return;
+      const record={id:edit.id||existing?.id||id(),date,weight,fat,notes:String(data.get("notes")||"").trim()};
+      if(persist("body",[record,...all.filter(x=>x.id!==edit.id&&x.id!==existing?.id)])){editingBody=null;renderBody(c)}};
+    c.querySelector("[data-cancel]")?.addEventListener("click",()=>{editingBody=null;renderBody(c)});
+    c.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>{editingBody=b.dataset.edit;renderBody(c);c.querySelector("#fit-body-form").scrollIntoView({block:"center"})});
+    c.querySelectorAll("[data-delete]").forEach(b=>b.onclick=()=>{if(confirm("Delete this measurement?")&&persist("body",all.filter(x=>x.id!==b.dataset.delete))){editingBody=null;renderBody(c)}});
+  }
+  function stationRow(x={}){
+    return `<div class="fit-station">${select("Station","station",stations,x.station||"Run")}<div class="fit-grid">${field("Distance (m)","distance",x.distance??"","number",'min="0" step="1"')}${field("Time (min)","minutes",x.seconds!=null?Math.floor(x.seconds/60):"","number",'min="0" max="999" step="1"')}${field("Time (sec)","seconds",x.seconds!=null?x.seconds%60:"","number",'min="0" max="59" step="1"')}${field("Load (kg)","load",x.load??"","number",'min="0" step="0.5"')}${field("Valid reps","reps",x.reps??"","number",'min="0" step="1"')}${field("No reps","misses",x.misses??"","number",'min="0" step="1"')}</div><button type="button" data-remove class="danger">Remove station</button></div>`;
+  }
+  const duration=s=>s==null?"":`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`;
+  function stationSummary(x){const a=[];if(x.distance!=null)a.push(x.distance+" m");if(x.seconds!=null)a.push(duration(x.seconds));if(x.load!=null)a.push(x.load+" kg");if(x.reps!=null)a.push(x.reps+" valid reps");if(x.misses!=null)a.push(x.misses+" no reps");if(x.reps!=null&&x.misses!=null&&x.reps+x.misses>0)a.push(Math.round(100*x.reps/(x.reps+x.misses))+"% hit rate");return a.join(" · ")}
+  function renderConditioning(c){
+    const all=sorted(store().conditioning),recent=all.filter(x=>x.date>=cutoff(6)&&x.date<=today()),edit=all.find(x=>x.id===editingSession)||{},total=recent.reduce((s,x)=>s+(Number(x.minutes)||0),0);
+    const lastWall=all.flatMap(x=>(Array.isArray(x.stations)?x.stations:[]).filter(y=>y.station==="Wall balls"&&y.reps!=null&&y.misses!=null&&y.reps+y.misses>0).map(y=>({...y,date:x.date}))).at(0);
+    c.innerHTML=`<section class="card fit-panel"><h2>HYROX conditioning</h2><p class="fit-muted">Track station skills, running under fatigue and overall session load.</p><div class="fit-grid"><div class="fit-stat"><small>Last 7 days</small><strong>${recent.length} sessions</strong><small>${total} minutes</small></div><div class="fit-stat"><small>Latest wall ball accuracy</small><strong>${lastWall?Math.round(lastWall.reps/(lastWall.reps+lastWall.misses)*100)+"%":"—"}</strong><small>${esc(lastWall?.date||"Record valid and missed reps")}</small></div></div></section><section class="card fit-panel"><h3>${edit.id?"Edit":"Log"} conditioning session</h3><form id="fit-session-form"><div class="fit-grid">${field("Date","date",edit.date||today(),"date",`required max="${today()}"`)}${select("Session type","type",types,edit.type||types[0])}${field("Session duration (min)","minutes",edit.minutes??"","number",'required min="1" max="600" step="1"')}${field("Average HR (bpm)","hr",edit.hr??"","number",'min="30" max="250" step="1"')}${field("Effort (RPE 1–10)","rpe",edit.rpe??"","number",'min="1" max="10" step="1"')}${field("Calf discomfort (0–10)","calf",edit.calf??"","number",'min="0" max="10" step="1"')}</div>${field("Session name (optional)","name",edit.name??"","text",'maxlength="100" placeholder="e.g. 4 × 500 m run + wall balls"')}<h3>Station splits (optional)</h3><p class="fit-muted">Add repeated stations in order. Enter only applicable metrics. Load is total kg except where noted in your notes.</p><div id="fit-stations">${(Array.isArray(edit.stations)?edit.stations:[]).map(stationRow).join("")}</div><button type="button" id="fit-add-station">+ Add station / run</button>${notes(edit.notes)}<div class="fit-actions"><button type="submit">Save session</button>${edit.id?'<button type="button" data-cancel>Cancel</button>':""}</div></form></section><section class="card fit-panel"><h3>Conditioning history</h3><label>Filter by station<select id="fit-filter"><option value="">All sessions</option>${stations.map(x=>`<option>${esc(x)}</option>`).join("")}</select></label><div id="fit-history"></div></section>`;
+    const form=c.querySelector("#fit-session-form"),rows=c.querySelector("#fit-stations");
+    c.querySelector("#fit-add-station").onclick=()=>{rows.insertAdjacentHTML("beforeend",stationRow());rows.lastElementChild.querySelector("select").focus()};
+    rows.onclick=e=>{if(e.target.matches("[data-remove]"))e.target.closest(".fit-station").remove()};
+    form.onsubmit=e=>{e.preventDefault();const d=new FormData(form);const n=k=>num(d,k);const splits=[...rows.querySelectorAll(".fit-station")].map(row=>{const get=k=>row.querySelector(`[name="${k}"]`).value;const number=k=>get(k)===""?null:Number(get(k));let m=number("minutes"),s=number("seconds");return {station:get("station"),distance:number("distance"),seconds:m===null&&s===null?null:(m||0)*60+(s||0),load:number("load"),reps:number("reps"),misses:number("misses")}});
+      if(splits.some(x=>["distance","seconds","load","reps","misses"].every(k=>x[k]==null))){alert("Enter at least one metric for each station, or remove the empty station.");return}
+      const record={id:edit.id||id(),date:d.get("date"),type:d.get("type"),name:String(d.get("name")||"").trim(),minutes:Number(form.querySelector(':scope > .fit-grid [name="minutes"]').value),hr:n("hr"),rpe:n("rpe"),calf:n("calf"),notes:String(d.get("notes")||"").trim(),stations:splits};
+      if(!Number.isFinite(record.minutes)||record.minutes<1)return;
+      if(persist("conditioning",[record,...all.filter(x=>x.id!==edit.id)])){editingSession=null;renderConditioning(c)}};
+    c.querySelector("[data-cancel]")?.addEventListener("click",()=>{editingSession=null;renderConditioning(c)});
+    const list=c.querySelector("#fit-history"),filter=c.querySelector("#fit-filter");
+    function showHistory(){const selected=filter.value;const shown=all.filter(x=>!selected||(x.stations||[]).some(s=>s.station===selected));list.innerHTML=shown.map(x=>`<article class="fit-entry"><div class="fit-between"><strong>${esc(x.name||x.type)}</strong><span>${esc(x.date)}</span></div><p>${esc(x.type)} · ${esc(x.minutes)} min${x.hr!=null?" · "+esc(x.hr)+" bpm":""}${x.rpe!=null?" · RPE "+esc(x.rpe):""}${x.calf!=null?" · calf "+esc(x.calf)+"/10":""}</p>${(x.stations||[]).map(y=>`<div class="fit-split"><strong>${esc(y.station)}</strong><small>${esc(stationSummary(y))}</small></div>`).join("")}${x.notes?`<p>${esc(x.notes)}</p>`:""}<div class="fit-actions"><button type="button" data-edit="${esc(x.id)}">Edit</button><button type="button" class="danger" data-delete="${esc(x.id)}">Delete</button></div></article>`).join("")||"<p>No matching sessions.</p>";
+      list.querySelectorAll("[data-edit]").forEach(b=>b.onclick=()=>{editingSession=b.dataset.edit;renderConditioning(c);c.querySelector("#fit-session-form").scrollIntoView({block:"center"})});
+      list.querySelectorAll("[data-delete]").forEach(b=>b.onclick=()=>{if(confirm("Delete this session?")&&persist("conditioning",all.filter(x=>x.id!==b.dataset.delete))){editingSession=null;renderConditioning(c)}})}
+    filter.onchange=showHistory;showHistory();
+  }
+  return {renderBody,renderConditioning};
+})();
+
+/* ================= PARTNER SHARING ================= */
+const partners = (function partnersModule(){
+  let member=null,busy=false,notice="",results=[],queued=false,timer=null,revision=null,loaded=false;
+  const array=x=>Array.isArray(x)?x:[];
+  const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const value=x=>x==null||x===""?null:Number.isFinite(Number(x))?Number(x):null;
+  const pick=(x,keys)=>Object.fromEntries(keys.map(k=>[k,value(x[k])]));
+  const date=x=>String(x??"").slice(0,10);
+  const text=(x,n=100)=>String(x??"").slice(0,n);
+  const sort=a=>a.sort((a,b)=>b.date.localeCompare(a.date));
+  function snapshot(data,body){
+    const strength=[];
+    const cycles=[...array(data.history),{weeks:data.weeks}];
+    for(const cycle of cycles){
+      let weeks=cycle.weeks;
+      if(typeof weeks==="string"){try{weeks=JSON.parse(weeks)}catch{continue}}
+      for(const week of Object.values(weeks||{}))for(const x of array(week)){
+        if(!x.completed)continue;
+        strength.push({date:date(x.date),lift:text(x.lift),type:text(x.type),sets:array(x.sets).map(y=>pick(y,["weight","reps"]))});
+      }
+    }
+    const conditioning=array(data.fitness?.conditioning).map(x=>({date:date(x.date),type:text(x.type),name:text(x.name),...pick(x,["minutes","rpe"]),stations:array(x.stations).map(y=>({station:text(y.station),...pick(y,["distance","seconds","load","reps","misses"])}))}));
+    return {version:1,strength:sort(strength),conditioning:sort(conditioning),body:body?sort(array(data.fitness?.body).map(x=>({date:date(x.date),...pick(x,["weight","fat"])}))):[]};
+  }
+  function available(){return typeof google!=="undefined"&&!!google.script?.run}
+  function rpc(method,...args){
+    return new Promise((resolve,reject)=>{
+      if(!available()){reject(Error("Open the Google-hosted shared app to sync."));return}
+      const r=google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(Error(e?.message||"Google Sheets connection failed.")));
+      if(method==="get")r.getPartnerResults();
+      else if(method==="save")r.savePartnerResults(...args);
+      else reject(Error("Unknown cloud operation."));
+    });
+  }
+  const own=()=>results.find(x=>x.user_id===member?.user_id);
+  const ownerKey="gymtrack_google_owner";
+  const autoKey="gymtrack_google_auto";
+  const bodyKey="gymtrack_google_body";
+  const auto=()=>member&&localStorage.getItem(ownerKey)===member.user_id&&localStorage.getItem(autoKey)==="1";
+  const shareBody=()=>member&&localStorage.getItem(ownerKey)===member.user_id&&localStorage.getItem(bodyKey)==="1";
+  function apply(r,updateRevision){
+    if(member&&member.user_id!==r.member.user_id){throw Error("Google account changed. Reload before continuing.")}
+    member=r.member;results=array(r.results);loaded=true;
+    if(revision===null && localStorage.getItem(ownerKey)===member.user_id)revision=localStorage.getItem("gymtrack_google_revision");
+    if(updateRevision){revision=own()?.updated_at||"";localStorage.setItem("gymtrack_google_revision",revision)}
+  }
+  async function refresh(){
+    const r=await rpc("get");apply(r,false);
+  }
+  function updateButton(){
+    const b=document.getElementById("partnersBtn");
+    if(b)b.textContent=queued?"Partners · pending":notice.startsWith("Sync failed")?"Partners · retry":"Partners";
+  }
+  async function saveShared(manual,body){
+    if(!member||!loaded)throw Error("Connect to Google first.");
+    const owner=localStorage.getItem(ownerKey);
+    if(owner&&owner!==member.user_id)throw Error("This local log belongs to a different athlete. Use your own device or browser profile.");
+    const remote=own()?.updated_at||"";
+    if(manual){
+      if(!confirm("Sync this device's training results as "+member.display_name+"? This replaces your existing shared results."+(body?" Weight and body fat will also be shared.":" Body measurements will remain private.")))return false;
+      revision=remote;
+    }else if(revision===null)throw Error("Open Partners and sync manually first.");
+    const payload=snapshot(db,body);
+    const r=await rpc("save",payload,revision||"");
+    apply(r,true);
+    localStorage.setItem(ownerKey,member.user_id);
+    localStorage.setItem(bodyKey,body?"1":"0");
+    notice="Synced to Google Sheets.";
+    return true;
+  }
+  function schedule(){
+    if(!available()||!auto())return;
+    queued=true;updateButton();clearTimeout(timer);
+    timer=setTimeout(flush,2500);
+  }
+  async function flush(){
+    if(!queued||busy||!auto())return;
+    busy=true;queued=false;
+    try{await saveShared(false,shareBody())}
+    catch(e){queued=true;notice="Sync failed: "+e.message;localStorage.setItem(autoKey,"0")}
+    finally{busy=false;updateButton();if(currentView==="partners")render(document.getElementById("sessions"));if(queued&&auto())schedule()}
+  }
+  partnerOnSave=schedule;
+  window.addEventListener("online",()=>{if(queued&&auto())schedule()});
+  function dayCutoff(){const d=new Date();d.setDate(d.getDate()-27);return d.toISOString().slice(0,10)}
+  function duration(x){return x==null?"":Math.floor(x/60)+":"+String(x%60).padStart(2,"0")}
+  function card(r){
+    const p=r.payload||{},cut=dayCutoff(),s=array(p.strength),c=array(p.conditioning),b=array(p.body),recent=c.filter(x=>x.date>=cut),wall=recent.flatMap(x=>array(x.stations)).filter(x=>x.station==="Wall balls"&&x.reps!=null&&x.misses!=null),valid=wall.reduce((a,x)=>a+Number(x.reps),0),miss=wall.reduce((a,x)=>a+Number(x.misses),0);
+    return `<section class="card fit-panel"><div class="fit-between"><h2>${esc(r.display_name)}${r.user_id===member?.user_id?" (you)":""}</h2><small>${r.updated_at?"Synced "+esc(new Date(r.updated_at).toLocaleString()):"Not synced yet"}</small></div><div class="fit-grid"><div class="fit-stat"><small>Conditioning · 28 days</small><strong>${recent.length} sessions</strong><small>${recent.reduce((a,x)=>a+(Number(x.minutes)||0),0)} min</small></div><div class="fit-stat"><small>Wall balls · 28 days</small><strong>${valid+miss?Math.round(100*valid/(valid+miss))+"%":"—"}</strong><small>${valid} valid / ${miss} missed</small></div><div class="fit-stat"><small>Strength · 28 days</small><strong>${s.filter(x=>x.date>=cut).length} sessions</strong></div><div class="fit-stat"><small>Latest shared weight / body fat</small><strong>${b.length?esc(b[0].weight??"—")+" kg / "+esc(b[0].fat??"—")+"%":"Private / not recorded"}</strong><small>${esc(b[0]?.date||"")}</small></div></div><details><summary>Conditioning results (${c.length})</summary>${c.map(x=>`<article class="fit-entry"><strong>${esc(x.name||x.type)} · ${esc(x.date)}</strong><p>${esc(x.minutes)} min${x.rpe!=null?" · RPE "+esc(x.rpe):""}</p>${array(x.stations).map(y=>`<div class="fit-split"><strong>${esc(y.station)}</strong><small>${esc([y.distance!=null?y.distance+" m":"",duration(y.seconds),y.load!=null?y.load+" kg":"",y.reps!=null?y.reps+" reps":"",y.misses!=null?y.misses+" no reps":""].filter(Boolean).join(" · "))}</small></div>`).join("")}</article>`).join("")||"<p>No shared sessions.</p>"}</details><details><summary>Strength results (${s.length})</summary>${s.map(x=>`<article class="fit-entry"><strong>${esc(x.date)} · ${esc(x.lift)} · ${esc(x.type)}</strong><p>${esc(array(x.sets).filter(y=>y.weight!=null&&y.reps!=null).map(y=>y.weight+" kg × "+y.reps).join(" | "))}</p></article>`).join("")||"<p>No shared sessions.</p>"}</details>${b.length?`<details><summary>Shared body measurements (${b.length})</summary>${b.map(x=>`<p>${esc(x.date)} · ${esc(x.weight??"—")} kg · ${esc(x.fat??"—")}%</p>`).join("")}</details>`:""}</section>`;
+  }
+  function render(c){
+    c.innerHTML=`<section class="card fit-panel"><h2>Training partners</h2><p>Shared results use your signed-in Google account. No extra password. Your local log stays on this device.</p>${notice?`<p role="status">${esc(notice)}</p>`:""}${!available()?'<p>Shared mode is available from the Google Apps Script web-app URL once deployed. This local version still works for personal logging.</p>':!loaded?'<button id="partner-refresh">Connect with Google / refresh</button>':`<div class="fit-between"><strong>${esc(member?.display_name||"Signed in")}</strong><small>Google account connected</small></div><p>Completed strength and HYROX results are shared; notes, heart rate and injury details are excluded.</p><label style="display:flex;flex-direction:row;align-items:center"><input style="width:20px;min-height:20px" type="checkbox" id="partner-body" ${shareBody()?"checked":""}> Also share weight and body fat history</label><label style="display:flex;flex-direction:row;align-items:center"><input style="width:20px;min-height:20px" type="checkbox" id="partner-auto" ${auto()?"checked":""}> Automatically sync future edits from this device</label><p class="fit-muted">Sync once to enable automatic sharing. Use a single logging device per athlete. Changing the body sharing checkbox takes effect on the next manual sync.</p><div class="fit-actions"><button id="partner-publish">Sync my results</button><button id="partner-refresh">Refresh partner results</button><button class="danger" id="partner-remove">Remove my shared results</button></div>`}</section>${loaded?results.map(card).join(""):""}`;
+    if(busy)c.querySelectorAll("button").forEach(b=>b.disabled=true);
+    function run(fn){return async e=>{e?.preventDefault();if(busy)return;busy=true;notice="";c.querySelectorAll("button").forEach(b=>b.disabled=true);try{await fn(e)}catch(error){notice=error.message||"Google Sheets connection failed."}finally{busy=false;updateButton();if(currentView==="partners")render(c);if(queued&&auto())schedule()}}}
+    const bind=(id,fn)=>{const b=c.querySelector("#"+id);if(b)b.onclick=run(fn)};
+    bind("partner-refresh",async()=>{await refresh();notice="Results refreshed."});
+    bind("partner-publish",async()=>{
+      const body=c.querySelector("#partner-body").checked,enable=c.querySelector("#partner-auto").checked;
+      await refresh();
+      if(await saveShared(true,body)){localStorage.setItem(autoKey,enable?"1":"0");queued=false}
+    });
+    bind("partner-remove",async()=>{
+      if(!member||!confirm("Remove your shared results? Local records will remain intact."))return;
+      await refresh();
+      apply(await rpc("save",{version:1,strength:[],conditioning:[],body:[]},own()?.updated_at||""),true);
+      localStorage.setItem(autoKey,"0");localStorage.setItem(bodyKey,"0");queued=false;notice="Shared results removed.";
+    });
+    if(available()&&!loaded&&!busy&&!notice){busy=true;refresh().catch(e=>notice=e.message).finally(()=>{busy=false;if(currentView==="partners")render(c)})}
+  }
+  async function connect(){
+    if(!available()||loaded||busy)return;
+    busy=true;
+    try{await refresh()}catch(e){notice=e.message}
+    finally{busy=false;updateButton();if(currentView==="partners")render(document.getElementById("sessions"))}
+  }
+  return {render,snapshot,connect};
+})();
+
 /* ================= INIT ================= */
 
-if ("serviceWorker" in navigator) {
+if (typeof google === "undefined" && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js")
     .then(() => console.log("Service Worker registered"))
     .catch(err => console.log("Service Worker failed", err));
 }
 
 render();
+if (typeof google !== "undefined" && google.script?.run) {
+  document.querySelector(".logo-tile").innerHTML = "<strong style=\"font-size:18px;color:var(--primary);text-align:center\">GymTrack<br>Pro</strong>";
+  partners.connect();
+}
 </script>
 </body>
 </html>

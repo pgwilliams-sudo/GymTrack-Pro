@@ -1,4 +1,4 @@
-const CACHE_NAME = "training-log-v3";
+const CACHE_NAME = "training-log-v3.3-google";
 
 const ASSETS = [
   "./",
@@ -29,6 +29,8 @@ self.addEventListener("activate", event => {
 });
 
 self.addEventListener("fetch", event => {
+  // Never cache or intercept authentication or database calls.
+  if (event.request.method !== "GET" || new URL(event.request.url).origin !== self.location.origin) return;
   event.respondWith(
     fetch(event.request).catch(() => caches.match(event.request))
   );
